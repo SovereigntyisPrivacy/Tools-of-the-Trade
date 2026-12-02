@@ -93,6 +93,15 @@ const calcShiftStats = (start, end) => {
   return { hours, isOvernight, isLong: hours > 14 };
 };
 
+const formatHoursHM = (decimalHours) => {
+  const num = Number(decimalHours);
+  if (!Number.isFinite(num) || num <= 0) return '0h 00m';
+  const totalMins = Math.round(num * 60);
+  const h = Math.floor(totalMins / 60);
+  const m = totalMins % 60;
+  return `${h}h ${String(m).padStart(2, '0')}m`;
+};
+
 const formatTime12 = (timeStr) => {
   const mins = parseMinutes(timeStr);
   if (mins === null) return timeStr || '';
@@ -135,14 +144,14 @@ const serializeShiftObj = (s) => {
   return cleanNote || s.raw || '';
 };
 
-const computeFinancials = (totalHours, hourlyRate, taxProfile, stateTax, fedTax) => {
+const computeFinancials = (totalHours, hourlyRate, taxProfile, stateTax, fedTax, overtimeEnabled = true) => {
   const safeHours = Number.isFinite(totalHours) ? Math.max(0, totalHours) : 0;
   const safeRate = Number.isFinite(hourlyRate) ? Math.max(0, hourlyRate) : 0;
   const safeState = Number.isFinite(stateTax) ? Math.max(0, stateTax) : 0;
   const safeFed = Number.isFinite(fedTax) ? Math.max(0, fedTax) : 0;
 
-  const regHours = Math.min(safeHours, 40);
-  const otHours = Math.max(0, safeHours - 40);
+  const regHours = overtimeEnabled ? Math.min(safeHours, 40) : safeHours;
+  const otHours = overtimeEnabled ? Math.max(0, safeHours - 40) : 0;
   const regPay = regHours * safeRate;
   const otPay = otHours * (safeRate * 1.5);
   const grossPay = regPay + otPay;
@@ -200,6 +209,10 @@ export default function MyShiftTracker() {
   const [taxProfile, setTaxProfile] = useState(() => localStorage.getItem('tot_shift_tax_prof') || 'W2 Employee');
   const [stateTax, setStateTax] = useState(() => safeReadNumber('tot_shift_state_tax', 2.5));
   const [fedTaxInput, setFedTaxInput] = useState(() => String(safeReadNumber('tot_shift_fed_tax', 10.0)));
+  const [overtimeEnabled, setOvertimeEnabled] = useState(() => {
+    const saved = localStorage.getItem('tot_shift_ot_enabled');
+    return saved === null ? true : saved === 'true';
+  });
   const [archives, setArchives] = useState(() => {
     const loaded = safeReadJSON('tot_shift_archives', []);
     return Array.isArray(loaded) ? loaded : [];
@@ -225,6 +238,7 @@ export default function MyShiftTracker() {
   useEffect(() => { localStorage.setItem('tot_shift_tax_prof', taxProfile); }, [taxProfile]);
   useEffect(() => { localStorage.setItem('tot_shift_state_tax', String(stateTax)); }, [stateTax]);
   useEffect(() => { localStorage.setItem('tot_shift_fed_tax', String(fedTax)); }, [fedTax]);
+  useEffect(() => { localStorage.setItem('tot_shift_ot_enabled', String(overtimeEnabled)); }, [overtimeEnabled]);
   useEffect(() => { localStorage.setItem('tot_shift_archives', JSON.stringify(archives)); }, [archives]);
   useEffect(() => { localStorage.setItem('tot_shift_shifts', JSON.stringify(shifts)); }, [shifts]);
 
@@ -302,8 +316,8 @@ export default function MyShiftTracker() {
   }, [shifts]);
 
   const financials = useMemo(
-    () => computeFinancials(totalHours, hourlyRate, taxProfile, stateTax, fedTax),
-    [totalHours, hourlyRate, taxProfile, stateTax, fedTax]
+    () => computeFinancials(totalHours, hourlyRate, taxProfile, stateTax, fedTax, overtimeEnabled),
+    [totalHours, hourlyRate, taxProfile, stateTax, fedTax, overtimeEnabled]
   );
 
   const saveToArchive = () => {
@@ -376,7 +390,7 @@ export default function MyShiftTracker() {
   const startEditArchive = (arc) => {
     const hrs = parseFloat(arc.totalHours) || 0;
     const gross = parseFloat(arc.grossPay) || 0;
-    const effectiveHrs = hrs > 40 ? 40 + (hrs - 40) * 1.5 : hrs;
+    const effectiveHrs = overtimeEnabled && hrs > 40 ? 40 + (hrs - 40) * 1.5 : hrs;
     const inferredRate = effectiveHrs > 0 ? (gross / effectiveHrs).toFixed(2) : String(hourlyRate);
     const parsedBreakdown = (arc.breakdown || []).map((b) => ({
       id: makeId(),
@@ -456,7 +470,7 @@ export default function MyShiftTracker() {
     if (!editDraft) return;
     const { totalHours: draftHours } = computeDraftTotals(editDraft);
     const r = parseFloat(editDraft.rateInput);
-    const fin = computeFinancials(draftHours, Number.isFinite(r) ? r : hourlyRate, taxProfile, stateTax, fedTax);
+    const fin = computeFinancials(draftHours, Number.isFinite(r) ? r : hourlyRate, taxProfile, stateTax, fedTax, overtimeEnabled);
     setEditDraft((prev) => ({ ...prev, grossPay: fin.grossPay.toFixed(2), netPay: fin.netPay.toFixed(2) }));
   };
 
@@ -568,7 +582,9 @@ export default function MyShiftTracker() {
               </div>
               <div style={{ width: '48%', textAlign: 'right' }}>
                 <label style={labelStyle}>Total Hours</label>
-                <div style={{ color: '#10b981', fontSize: '2rem', fontWeight: 'bold' }}>{totalHours.toFixed(2)}</div>
+                <div style={{ color: '#10b981', fontSize: '1.65rem', fontWeight: 'bold', whiteSpace: 'nowrap' }}>
+                  {formatHoursHM(totalHours)}
+                </div>
               </div>
             </div>
 
@@ -586,7 +602,7 @@ export default function MyShiftTracker() {
                     <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: dayList.length > 0 ? '10px' : '0' }}>
                       <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
                         <strong style={{ fontSize: '1rem', color: dayWorkedHours > 0 || hasOpen ? '#10b981' : hasOff ? '#94a3b8' : '#fff' }}>{day}</strong>
-                        {dayWorkedHours > 0 && <span style={{ fontSize: '0.8rem', color: '#888' }}>{dayWorkedHours.toFixed(2)}h</span>}
+                        {dayWorkedHours > 0 && <span style={{ fontSize: '0.8rem', color: '#888' }}>{formatHoursHM(dayWorkedHours)}</span>}
                         {dayWorkedHours === 0 && hasOff && (
                           <span style={{ fontSize: '0.7rem', background: 'rgba(148,163,184,0.18)', color: '#cbd5e1', padding: '2px 6px', borderRadius: '4px', fontWeight: 'bold' }}>OFF</span>
                         )}
@@ -610,7 +626,7 @@ export default function MyShiftTracker() {
                           <div key={shift.id} style={{ marginBottom: '10px', background: 'rgba(148,163,184,0.06)', padding: '10px', borderRadius: '8px', border: '1px solid #334155' }}>
                             <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
                               <span style={{ background: 'rgba(148,163,184,0.2)', color: '#e2e8f0', padding: '6px 8px', borderRadius: '6px', fontSize: '0.75rem', fontWeight: 'bold', flexShrink: 0 }}>
-                                OFF · 0.00h
+                                OFF · 0h 00m
                               </span>
                               <input
                                 type="text"
@@ -642,7 +658,7 @@ export default function MyShiftTracker() {
                           </div>
                           {showWarning && (
                             <div style={{ background: 'rgba(245,158,11,0.14)', color: '#fbbf24', fontSize: '0.78rem', padding: '6px 8px', borderRadius: '6px', marginBottom: '8px', fontWeight: '600' }}>
-                              {stats.isOvernight ? `Overnight shift (${stats.hours.toFixed(2)}h) — double-check AM/PM` : `Long shift (${stats.hours.toFixed(2)}h) — confirm times`}
+                              {stats.isOvernight ? `Overnight shift (${formatHoursHM(stats.hours)}) — double-check AM/PM` : `Long shift (${formatHoursHM(stats.hours)}) — confirm times`}
                             </div>
                           )}
                           <input
@@ -668,12 +684,34 @@ export default function MyShiftTracker() {
               <h3 style={{ color: '#10b981', margin: '0 0 18px 0', textTransform: 'uppercase', textAlign: 'center' }}>Paycheck Estimator</h3>
 
               <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: '10px', fontSize: '1.02rem' }}>
-                <span style={{ color: '#ccc' }}>Regular Pay ({financials.regHours.toFixed(2)}h)</span>
+                <span style={{ color: '#ccc' }}>Regular Pay ({formatHoursHM(financials.regHours)})</span>
                 <span style={{ fontWeight: 'bold' }}>${financials.regPay.toFixed(2)}</span>
               </div>
-              <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: '18px', borderBottom: '1px solid #333', paddingBottom: '14px', fontSize: '1.02rem' }}>
-                <span style={{ color: '#ccc' }}>Overtime Pay ({financials.otHours.toFixed(2)}h)</span>
+              <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: '14px', borderBottom: '1px solid #333', paddingBottom: '14px', fontSize: '1.02rem', color: overtimeEnabled ? '#fff' : '#666' }}>
+                <span style={{ color: overtimeEnabled ? '#ccc' : '#666' }}>
+                  Overtime Pay ({overtimeEnabled ? formatHoursHM(financials.otHours) : 'Off'})
+                </span>
                 <span style={{ fontWeight: 'bold' }}>${financials.otPay.toFixed(2)}</span>
+              </div>
+
+              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '14px' }}>
+                <label style={{ ...labelStyle, margin: 0, width: '60%' }}>Overtime (1.5x &gt; 40h)</label>
+                <button
+                  type="button"
+                  onClick={() => setOvertimeEnabled((prev) => !prev)}
+                  style={{
+                    background: overtimeEnabled ? 'rgba(16,185,129,0.18)' : '#1a1a1a',
+                    color: overtimeEnabled ? '#10b981' : '#888',
+                    border: `1px solid ${overtimeEnabled ? '#10b981' : '#444'}`,
+                    padding: '7px 14px',
+                    borderRadius: '6px',
+                    fontWeight: 'bold',
+                    fontSize: '0.82rem',
+                    minWidth: '84px'
+                  }}
+                >
+                  {overtimeEnabled ? 'ON (1.5x)' : 'OFF (1x)'}
+                </button>
               </div>
 
               <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '14px' }}>
@@ -769,7 +807,7 @@ export default function MyShiftTracker() {
                       <div>
                         <div style={{ fontWeight: 'bold', fontSize: '0.96rem', color: '#d8b4fe', textTransform: 'uppercase' }}>{month.label}</div>
                         <div style={{ fontSize: '0.78rem', color: '#9ca3af', marginTop: '2px' }}>
-                          {month.items.length} {month.items.length === 1 ? 'week' : 'weeks'} · {month.totalHours.toFixed(2)}h · Gross ${month.totalGross.toFixed(2)}
+                          {month.items.length} {month.items.length === 1 ? 'week' : 'weeks'} · {formatHoursHM(month.totalHours)} · Gross ${month.totalGross.toFixed(2)}
                         </div>
                       </div>
                       <div style={{ textAlign: 'right', flexShrink: 0, marginLeft: '8px' }}>
@@ -794,7 +832,7 @@ export default function MyShiftTracker() {
                                 </div>
                               </div>
                               <div style={{ color: '#888', fontSize: '0.82rem', marginTop: '4px', display: 'flex', justifyContent: 'space-between' }}>
-                                <span>{arc.totalHours}h logged</span>
+                                <span>{formatHoursHM(arc.totalHours)} logged</span>
                                 <span>Gross ${arc.grossPay}</span>
                               </div>
                             </div>
@@ -818,7 +856,7 @@ export default function MyShiftTracker() {
                                         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '4px' }}>
                                           <strong style={{ color: '#d8b4fe', fontSize: '0.86rem' }}>{b.day}</strong>
                                           <span style={{ color: dayHrsNum > 0 ? '#fff' : '#94a3b8', fontSize: '0.82rem', fontWeight: 'bold' }}>
-                                            {dayHrsNum.toFixed(2)}h
+                                            {formatHoursHM(dayHrsNum)}
                                           </span>
                                         </div>
                                         {(b.shifts || []).map((s, sIdx) => renderParsedShiftLine(s, `${b.day}_${sIdx}`))}
@@ -879,7 +917,7 @@ export default function MyShiftTracker() {
                                   <div style={{ background: '#111', padding: '10px', borderRadius: '8px', border: '1px solid #262626', marginBottom: '10px' }}>
                                     <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '0.88rem', marginBottom: '10px' }}>
                                       <span style={{ color: '#aaa' }}>Recalculated Hours:</span>
-                                      <strong style={{ color: '#10b981' }}>{draftPreview.totalHours.toFixed(2)}h</strong>
+                                      <strong style={{ color: '#10b981' }}>{formatHoursHM(draftPreview.totalHours)}</strong>
                                     </div>
                                     <div style={{ display: 'flex', gap: '8px', alignItems: 'flex-end', marginBottom: '10px' }}>
                                       <div style={{ flex: 1 }}>
@@ -951,7 +989,7 @@ export default function MyShiftTracker() {
                   >
                     <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '4px' }}>
                       <span style={{ fontWeight: 'bold', color: '#10b981' }}>{log.day}</span>
-                      <span style={{ fontWeight: 'bold', color: hrsNum > 0 ? '#fff' : '#94a3b8' }}>{hrsNum.toFixed(2)}h</span>
+                      <span style={{ fontWeight: 'bold', color: hrsNum > 0 ? '#fff' : '#94a3b8' }}>{formatHoursHM(hrsNum)}</span>
                     </div>
                     {log.shifts.map((s, i) => renderParsedShiftLine(s, `${log.day}_${i}`))}
                   </div>
@@ -960,7 +998,7 @@ export default function MyShiftTracker() {
             )}
             <div style={{ display: 'flex', justifyContent: 'space-between', marginTop: '16px', paddingTop: '12px', borderTop: '1px solid #333', fontSize: '1.08rem', fontWeight: 'bold' }}>
               <span>Total Logged:</span>
-              <span style={{ color: '#10b981' }}>{totalHours.toFixed(2)} Hours</span>
+              <span style={{ color: '#10b981' }}>{formatHoursHM(totalHours)}</span>
             </div>
           </div>
 
